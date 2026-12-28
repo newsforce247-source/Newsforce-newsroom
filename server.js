@@ -202,6 +202,31 @@ async function assertImageHttps(value){
   }
   return assertPublicHttps(value);
 }
+async function fetchSourceViaReader(value,index,reason){
+  const original=new URL(value),label="Source "+(index+1)+" ("+original.hostname+")";
+  let response;
+  try {
+    response=await fetch("https://r.jina.ai/"+value,{redirect:"follow",signal:AbortSignal.timeout(20000),headers:{"Accept":"text/plain","X-Return-Format":"markdown","User-Agent":"NewsForceResearchBot/1.0 (+https://newsforce247.com)"}});
+  } catch(err) {
+    const code=err?.cause?.code||err?.name||"network error";
+    throw new Error(label+": direct retrieval failed ("+reason+"); fallback reader also failed ("+String(code).slice(0,80)+").");
+  }
+  if(!response.ok){const status=response.status;await response.body?.cancel();throw new Error(label+": direct retrieval failed ("+reason+"); fallback reader returned HTTP "+status+".");}
+  let markdown;
+  try { markdown=(await response.text()).slice(0,1500000); }
+  catch(err) { throw new Error(label+": fallback reader response could not be read ("+(err?.name||"read error")+")."); }
+  const sourceLine=markdown.match(/^URL Source:\s*(https?:\/\/\S+)/im)?.[1];
+  if(!sourceLine)throw new Error(label+": fallback reader did not provide source URL provenance.");
+  let resolved;
+  try { resolved=new URL(sourceLine); } catch { throw new Error(label+": fallback reader returned invalid source URL provenance."); }
+  const normalizeHost=h=>h.toLowerCase().replace(/^www\./,"");
+  if(resolved.protocol!=="https:"||normalizeHost(resolved.hostname)!==normalizeHost(original.hostname))throw new Error(label+": fallback reader provenance did not match the submitted publisher domain.");
+  const title=markdown.match(/^Title:\s*(.+)$/im)?.[1]||markdown.match(/^#\s+(.+)$/m)?.[1]||"";
+  const content=markdown.split(/^Markdown Content:\s*$/im).slice(1).join("\n").replace(/^URL Source:.*$/im,"").replace(/^Title:.*$/im,"").replace(/^Published Time:.*$/im,"").replace(/^Markdown Content:.*$/im,"").trim();
+  const text=content.replace(/!\[[^\]]*\]\([^)]*\)/g," ").replace(/\[([^\]]+)\]\([^)]*\)/g,"$1").replace(/[#>*_~]/g," ").replace(/\s+/g," ").trim();
+  if(text.length<350)throw new Error(label+": fallback reader returned only "+text.length+" readable characters.");
+  return {url:resolved.toString(),host:original.hostname,title:title.trim().slice(0,240),description:"",text:text.slice(0,9000),retrieval:"reader-fallback"};
+}
 async function fetchSource(value,index=0){
   let current=value;
   const sourceLabel=()=>"Source "+(index+1)+" ("+new URL(current).hostname+")";
@@ -209,10 +234,11 @@ async function fetchSource(value,index=0){
     await assertPublicHttps(current);
     let r;
     try {
-      r=await fetch(current,{redirect:"manual",signal:AbortSignal.timeout(12000),headers:{"User-Agent":"NewsForceResearchBot/1.0 (+https://newsforce247.com)"}});
+      r=await fetch(current,{redirect:"manual",signal:AbortSignal.timeout(12000),headers:{"User-Agent":"NewsForceResearchBot/1.0 (+https://newsforce247.com)","Accept":"text/html,application/xhtml+xml,text/plain;q=0.9"}});
     } catch(err) {
       const code=err?.cause?.code||err?.name||"network error";
-      const reason=err?.name==="TimeoutError"||err?.name==="AbortError"?"request timed out after 12 seconds":"network request failed ("+String(code).slice(0,80)+")";
+      const reason=err?.name==="TimeoutError"||err?.name==="AbortError"?"connection timeout":"network request failed ("+String(code).slice(0,80)+")";
+      if(i===0)return await fetchSourceViaReader(current,index,reason);
       throw new Error(sourceLabel()+": "+reason+".");
     }
     if([301,302,303,307,308].includes(r.status)){
@@ -225,16 +251,21 @@ async function fetchSource(value,index=0){
       current=next;
       continue;
     }
-    if(!r.ok){const status=r.status;const statusText=String(r.statusText||"").replace(/[^a-z0-9 ]/gi,"").slice(0,60);await r.body?.cancel();throw new Error(sourceLabel()+": HTTP "+status+(statusText?" "+statusText:"")+".");}
+    if(!r.ok){
+      const status=r.status,statusText=String(r.statusText||"").replace(/[^a-z0-9 ]/gi,"").slice(0,60);
+      await r.body?.cancel();
+      if([403,408,425,429,500,502,503,504].includes(status))return await fetchSourceViaReader(current,index,"HTTP "+status);
+      throw new Error(sourceLabel()+": HTTP "+status+(statusText?" "+statusText:"")+".");
+    }
     const type=r.headers.get("content-type")||"";
     if(!type.includes("text/html")&&!type.includes("text/plain")){await r.body?.cancel();throw new Error(sourceLabel()+": unsupported content type ("+(type.split(";")[0]||"missing")+").");}
     let html;
     try { html=(await r.text()).slice(0,1500000); }
     catch(err) { throw new Error(sourceLabel()+": response body could not be read ("+(err?.name||"read error")+")."); }
-    const title=html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||html.match(/property=["']og:title["'][^>]*content=["']([^"']+)/i)?.[1]||"",description=html.match(/name=["']description["'][^>]*content=["']([^"']+)/i)?.[1]||html.match(/property=["']og:description["'][^>]*content=["']([^"']+)/i)?.[1]||"";
+    const title=html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||html.match(/property=["']og:title["'][^>]*content=["']([^"']+)/i)?.[1]||"",description=html.match(/name=["']description["'][^>]*content=["']([^"']+)/i)?.[1]||html.match(/property=["']og:description["'][^"']*content=["']([^"']+)/i)?.[1]||"";
     const text=html.replace(/<(script|style|noscript|svg|nav|footer|header)[^>]*>[\s\S]*?<\/\1>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;/gi," ").replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;/gi,"'").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\s+/g," ").trim();
     if(text.length<350)throw new Error(sourceLabel()+": HTTP "+r.status+", but only "+text.length+" readable characters were returned.");
-    return {url:current,host:new URL(current).hostname,title:title.replace(/<[^>]+>/g,"").trim().slice(0,240),description:description.slice(0,500),text:text.slice(0,9000)};
+    return {url:current,host:new URL(current).hostname,title:title.replace(/<[^>]+>/g,"").trim().slice(0,240),description:description.slice(0,500),text:text.slice(0,9000),retrieval:"direct"};
   }
   throw new Error("Source "+(index+1)+": unable to retrieve after redirects.");
 }
