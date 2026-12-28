@@ -202,19 +202,41 @@ async function assertImageHttps(value){
   }
   return assertPublicHttps(value);
 }
-async function fetchSource(value){
+async function fetchSource(value,index=0){
   let current=value;
+  const sourceLabel=()=>"Source "+(index+1)+" ("+new URL(current).hostname+")";
   for(let i=0;i<4;i++){
     await assertPublicHttps(current);
-    const r=await fetch(current,{redirect:"manual",signal:AbortSignal.timeout(12000),headers:{"User-Agent":"NewsForceResearchBot/1.0 (+https://newsforce247.com)"}});
-    if([301,302,303,307,308].includes(r.status)){const loc=r.headers.get("location");if(!loc||i===3)throw new Error("A source redirected too many times.");current=new URL(loc,current).toString();continue;}
-    if(!r.ok)throw new Error("A source page could not be retrieved.");
-    const type=r.headers.get("content-type")||"";if(!type.includes("text/html")&&!type.includes("text/plain"))throw new Error("A source URL did not return readable text.");
-    const html=(await r.text()).slice(0,1500000),title=html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||html.match(/property=["']og:title["'][^>]*content=["']([^"']+)/i)?.[1]||"",description=html.match(/name=["']description["'][^>]*content=["']([^"']+)/i)?.[1]||html.match(/property=["']og:description["'][^>]*content=["']([^"']+)/i)?.[1]||"";
+    let r;
+    try {
+      r=await fetch(current,{redirect:"manual",signal:AbortSignal.timeout(12000),headers:{"User-Agent":"NewsForceResearchBot/1.0 (+https://newsforce247.com)"}});
+    } catch(err) {
+      const code=err?.cause?.code||err?.name||"network error";
+      const reason=err?.name==="TimeoutError"||err?.name==="AbortError"?"request timed out after 12 seconds":"network request failed ("+String(code).slice(0,80)+")";
+      throw new Error(sourceLabel()+": "+reason+".");
+    }
+    if([301,302,303,307,308].includes(r.status)){
+      const loc=r.headers.get("location");
+      if(!loc||i===3){await r.body?.cancel();throw new Error(sourceLabel()+": redirect limit reached (HTTP "+r.status+").");}
+      let next;
+      try { next=new URL(loc,current).toString(); }
+      catch { await r.body?.cancel();throw new Error(sourceLabel()+": server returned an invalid redirect location (HTTP "+r.status+")."); }
+      await r.body?.cancel();
+      current=next;
+      continue;
+    }
+    if(!r.ok){const status=r.status;const statusText=String(r.statusText||"").replace(/[^a-z0-9 ]/gi,"").slice(0,60);await r.body?.cancel();throw new Error(sourceLabel()+": HTTP "+status+(statusText?" "+statusText:"")+".");}
+    const type=r.headers.get("content-type")||"";
+    if(!type.includes("text/html")&&!type.includes("text/plain")){await r.body?.cancel();throw new Error(sourceLabel()+": unsupported content type ("+(type.split(";")[0]||"missing")+").");}
+    let html;
+    try { html=(await r.text()).slice(0,1500000); }
+    catch(err) { throw new Error(sourceLabel()+": response body could not be read ("+(err?.name||"read error")+")."); }
+    const title=html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]||html.match(/property=["']og:title["'][^>]*content=["']([^"']+)/i)?.[1]||"",description=html.match(/name=["']description["'][^>]*content=["']([^"']+)/i)?.[1]||html.match(/property=["']og:description["'][^>]*content=["']([^"']+)/i)?.[1]||"";
     const text=html.replace(/<(script|style|noscript|svg|nav|footer|header)[^>]*>[\s\S]*?<\/\1>/gi," ").replace(/<[^>]+>/g," ").replace(/&nbsp;/gi," ").replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;/gi,"'").replace(/&lt;/gi,"<").replace(/&gt;/gi,">").replace(/\s+/g," ").trim();
-    if(text.length<350)throw new Error("A source page did not contain enough readable article text.");
+    if(text.length<350)throw new Error(sourceLabel()+": HTTP "+r.status+", but only "+text.length+" readable characters were returned.");
     return {url:current,host:new URL(current).hostname,title:title.replace(/<[^>]+>/g,"").trim().slice(0,240),description:description.slice(0,500),text:text.slice(0,9000)};
-  } throw new Error("Unable to retrieve source.");
+  }
+  throw new Error("Source "+(index+1)+": unable to retrieve after redirects.");
 }
 function escHtml(v){return String(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 function safeSlug(v){return v.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,65)||"newsforce-story";}
@@ -232,7 +254,7 @@ app.post("/api/worker/research-draft",requireWorkerSecret,async(req,res)=>{
   if(!Array.isArray(sourceUrls)||sourceUrls.length<2||sourceUrls.length>5||sourceUrls.some(u=>typeof u!=="string"))return res.status(400).json({ok:false,error:"Provide two to five independent source URLs."});
   if(typeof b.countyHubUrl!=="string"||typeof b.imageUrl!=="string"||typeof b.imageAlt!=="string"||b.imageAlt.trim().length<8||typeof b.imageCaption!=="string"||b.imageCaption.trim().length<5)return res.status(400).json({ok:false,error:"A NewsForce county hub URL and a described, captioned story image are required."});
   const hub=new URL(b.countyHubUrl);if(hub.protocol!=="https:"||!["newsforce247.com","www.newsforce247.com"].includes(hub.hostname.toLowerCase()))return res.status(400).json({ok:false,error:"The county hub must be an HTTPS link on NewsForce247.com."});
-  const sources=await Promise.all(sourceUrls.map(fetchSource)),domains=[...new Set(sources.map(s=>s.host.toLowerCase()))];
+  const sources=await Promise.all(sourceUrls.map((url,index)=>fetchSource(url,index))),domains=[...new Set(sources.map(s=>s.host.toLowerCase()))];
   if(domains.length<2)return res.status(422).json({ok:false,error:"Two independently hosted sources are required; duplicate publisher domains do not count twice."});
   if(sources.reduce((n,s)=>n+s.text.length,0)<1200)return res.status(422).json({ok:false,error:"Retrieved source material is too thin to support a responsible draft."});
   await assertImageHttps(b.imageUrl);
