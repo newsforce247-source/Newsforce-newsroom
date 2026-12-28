@@ -191,6 +191,17 @@ async function assertPublicHttps(value){
   const dns=await import("node:dns/promises"), addresses=await dns.lookup(host,{all:true,verbatim:true});
   if(!addresses.length||addresses.some(x=>privateAddress(x.address)))throw new Error("The URL host does not resolve exclusively to public addresses."); return u;
 }
+async function assertImageHttps(value){
+  const u=new URL(value),host=u.hostname.toLowerCase();
+  if(u.protocol!=="https:"||u.username||u.password||(u.port&&u.port!=="443")||host.endsWith("."))throw new Error("Only secure public image URLs are accepted.");
+  if(["newsforce247.com","www.newsforce247.com"].includes(host)){
+    if(!u.pathname.startsWith("/wp-content/uploads/"))throw new Error("NewsForce-hosted images must come directly from the Media Library uploads directory.");
+    const dns=await import("node:dns/promises"),addresses=await dns.lookup(host,{all:true,verbatim:true});
+    if(!addresses.length||addresses.some(x=>privateAddress(x.address)))throw new Error("The NewsForce image host does not resolve exclusively to public addresses.");
+    return u;
+  }
+  return assertPublicHttps(value);
+}
 async function fetchSource(value){
   let current=value;
   for(let i=0;i<4;i++){
@@ -224,7 +235,7 @@ app.post("/api/worker/research-draft",requireWorkerSecret,async(req,res)=>{
   const sources=await Promise.all(sourceUrls.map(fetchSource)),domains=[...new Set(sources.map(s=>s.host.toLowerCase()))];
   if(domains.length<2)return res.status(422).json({ok:false,error:"Two independently hosted sources are required; duplicate publisher domains do not count twice."});
   if(sources.reduce((n,s)=>n+s.text.length,0)<1200)return res.status(422).json({ok:false,error:"Retrieved source material is too thin to support a responsible draft."});
-  await assertPublicHttps(b.imageUrl);
+  await assertImageHttps(b.imageUrl);
   const imageCheck=await fetch(b.imageUrl,{method:"GET",headers:{Range:"bytes=0-1023"},redirect:"manual",signal:AbortSignal.timeout(10000)}),imageType=(imageCheck.headers.get("content-type")||"").split(";")[0];
   if(!imageCheck.ok||!["image/jpeg","image/png","image/webp"].includes(imageType)){await imageCheck.body?.cancel();return res.status(422).json({ok:false,error:"The featured image URL must return a JPEG, PNG, or WebP image."});}await imageCheck.body?.cancel();
   const stored=await loadToken(),usersData=await wpRequest(stored,"/users?number=100&authors_only=true&fields=ID,display_name",{method:"GET"}),users=usersData.users||[],selectedAuthor=users.find(u=>Number(u.ID)===authorId);
