@@ -98,7 +98,7 @@ app.get("/api/wordpress/connect", (_req, res) => {
   url.searchParams.set("client_id", clientId.trim());
   url.searchParams.set("redirect_uri", CALLBACK_URL);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", "posts media taxonomy sites");
+  url.searchParams.set("scope", "posts media taxonomy sites users");
   url.searchParams.set("blog", SITE);
   url.searchParams.set("state", state);
   res.redirect(302, url.toString());
