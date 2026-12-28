@@ -238,7 +238,7 @@ app.post("/api/worker/research-draft",requireWorkerSecret,async(req,res)=>{
   await assertImageHttps(b.imageUrl);
   const imageCheck=await fetch(b.imageUrl,{method:"GET",headers:{Range:"bytes=0-1023"},redirect:"manual",signal:AbortSignal.timeout(10000)}),imageType=(imageCheck.headers.get("content-type")||"").split(";")[0];
   if(!imageCheck.ok||!["image/jpeg","image/png","image/webp"].includes(imageType)){await imageCheck.body?.cancel();return res.status(422).json({ok:false,error:"The featured image URL must return a JPEG, PNG, or WebP image."});}await imageCheck.body?.cancel();
-  const stored=await loadToken(),usersData=await wpRequest(stored,"/users?number=100&authors_only=true&fields=ID,display_name",{method:"GET"}),users=usersData.users||[],selectedAuthor=users.find(u=>Number(u.ID)===authorId);
+  const stored=await loadToken(),usersData=await wpRequest(stored,"/users?number=100&authors_only=true&fields=ID,display_name,role",{method:"GET"}),users=usersData.users||[],selectedAuthor=users.find(u=>Number(u.ID)===authorId);
   if(!selectedAuthor||!["author","editor","administrator"].includes(String(selectedAuthor.role||"").toLowerCase()))return res.status(422).json({ok:false,error:"The selected WordPress author was not verified as an authorized editorial account. Draft held."});
   const catsData=await wpRequest(stored,"/categories?number=100&fields=ID,slug,name",{method:"GET"}),cats=catsData.categories||[],regionId=REGION_CATEGORY_IDS[region];
   if(!cats.some(c=>Number(c.ID)===regionId)||(multiCounty&&!cats.some(c=>Number(c.ID)===STATEWIDE_CATEGORY_ID)))return res.status(422).json({ok:false,error:"Required NewsForce region or statewide category could not be verified. Draft held."});
