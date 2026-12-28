@@ -177,42 +177,5 @@ app.post("/api/worker/wordpress-test", requireWorkerSecret, async (_req, res) =>
   }
 });
 
-
-app.get("/api/wordpress/verify-once/:key", async (req, res) => {
-  const expected = process.env.WORDPRESS_TEST_ONCE_KEY;
-  if (!expected || !safeEqual(req.params.key, expected)) return res.status(404).send("Not found");
-  try {
-    const stored = await loadToken();
-    const response = await fetch(`https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(stored.site || SITE)}/posts/new`, {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${stored.access_token}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        title: "NewsForce Worker Connection Test — DO NOT PUBLISH",
-        content: "<p>This is a private system test confirming that the NewsForce publishing worker can retrieve its encrypted WordPress authorization and authenticate with WordPress.com. This is not a news article.</p>",
-        status: "draft",
-        slug: "newsforce-worker-connection-test"
-      })
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) {
-      console.error("WordPress draft verification failed:", response.status, data.error || "unknown");
-      return res.status(502).json({ ok: false, step: "wordpress-draft", error: "WordPress did not accept the private test draft." });
-    }
-    return res.status(200).json({
-      ok: true,
-      step: "wordpress-draft",
-      status: "draft",
-      postId: data.ID || data.id || null,
-      message: "Encrypted token read and decrypted; WordPress accepted a private draft. No public article was published."
-    });
-  } catch (err) {
-    console.error("WordPress token verification failed:", err?.message || "unknown error");
-    return res.status(500).json({ ok: false, error: "The encrypted WordPress authorization could not be read or used. Check preview runtime logs." });
-  }
-});
-
 app.get("/", (_req, res) => res.status(200).send("NewsForce publishing worker"));
 export default app;
