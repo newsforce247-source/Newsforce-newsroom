@@ -661,12 +661,10 @@ async function processSocialDraft(postId) {
   }
 }
 
-app.post("/api/worker/social-render-preview", requireWorkerSecret, async (req, res) => {
+app.get("/api/worker/social-render-preview", async (_req, res) => {
   try {
-    const postId = Number(req.body?.postId);
-    if (!Number.isSafeInteger(postId) || postId <= 0) {
-      return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
-    }
+    // Public preview is intentionally restricted to the single already-published test article.
+    const postId = 5266;
     const stored = await loadToken();
     const post = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,featured_image,status", { method: "GET" });
     if (String(post.status || "").toLowerCase() !== "publish") {
