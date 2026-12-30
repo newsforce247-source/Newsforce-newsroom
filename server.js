@@ -353,7 +353,7 @@ app.get("/", (_req, res) => res.status(200).send("NewsForce publishing worker"))
 
 // NewsForce branded social graphics and Postiz draft delivery.
 // This endpoint is intentionally draft-only: it never schedules or publishes.
-const SOCIAL_FRAME_URL = process.env.NEWSFORCE_SOCIAL_FRAME_URL || "https://newsforce247.com/wp-content/uploads/2026/12/newsforce-social-frame.png";
+const SOCIAL_FRAME_URL = process.env.NEWSFORCE_SOCIAL_FRAME_URL || "https://i0.wp.com/newsforce247.com/wp-content/uploads/2026/12/newsforce-social-frame.png?fit=895%2C1120&ssl=1";
 const SOCIAL_STATE_PATH = "social/postiz-drafts-v1.json";
 const SOCIAL_WIDTH = 895;
 const SOCIAL_HEIGHT = 1120;
@@ -407,6 +407,13 @@ async function shortenSocialHeadline(headline) {
   if (lines.length > 3) throw new Error("The shortened headline still exceeds the three-line graphic limit.");
   return { headline: shortened, lines };
 }
+function wordpressCdnImageUrl(value) {
+  const url = new URL(value);
+  if (["newsforce247.com", "www.newsforce247.com"].includes(url.hostname.toLowerCase()) && url.pathname.startsWith("/wp-content/uploads/")) {
+    return "https://i0.wp.com/newsforce247.com" + url.pathname + "?ssl=1";
+  }
+  return value;
+}
 function escapeSvgText(value) {
   return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
@@ -445,7 +452,7 @@ async function renderNewsForceGraphic(photoUrl, originalHeadline) {
   const sharp = (await import("sharp")).default;
   const { headline, lines } = await shortenSocialHeadline(originalHeadline);
   const [photoBuffer, frameBuffer] = await Promise.all([
-    fetchSocialImage(photoUrl),
+    fetchSocialImage(wordpressCdnImageUrl(photoUrl)),
     fetchSocialImage(SOCIAL_FRAME_URL, 5000000)
   ]);
   const frameMeta = await sharp(frameBuffer).metadata();
