@@ -715,6 +715,53 @@ app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   return res.status(result.status).json(result.body);
 });
 
+app.get("/api/worker/social-postiz-verify", async (req, res) => {
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+  const postId = Number(req.query.postId);
+  if (postId !== 5266) return res.status(400).json({ ok: false, error: "Only the approved test article can be checked." });
+  try {
+    const stored = await loadToken();
+    const article = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,status", { method: "GET" });
+    const title = decodeSocialText(typeof article.title === "string" ? article.title : article.title?.rendered);
+    const url = article.URL || article.link;
+    if (!url || String(article.status || "").toLowerCase() !== "publish") {
+      return res.status(422).json({ ok: false, error: "The approved test article could not be verified as published." });
+    }
+    const startDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const endDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const response = await fetch("https://api.postiz.com/public/v1/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate), {
+      headers: { Authorization: process.env.POSTIZ_API_KEY },
+      signal: AbortSignal.timeout(20000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error("Postiz read-only verification failed:", response.status);
+      return res.status(502).json({ ok: false, error: "Postiz did not return the existing draft list." });
+    }
+    const rows = Array.isArray(data) ? data : (data.posts || data.data || []);
+    const matches = rows.filter(item => {
+      const serialized = JSON.stringify(item);
+      return serialized.includes(url) || serialized.includes(title);
+    }).map(item => {
+      const childPosts = Array.isArray(item.posts) ? item.posts : [];
+      return {
+        postId: item.id || item.postId || item._id || null,
+        state: item.state || item.status || item.type || null,
+        date: item.date || item.publishDate || item.createdAt || null,
+        channels: childPosts.map(child => ({
+          platform: child.integration?.identifier || child.integration?.provider || child.integration?.name || null,
+          content: child.value?.[0]?.content || child.content || null,
+          media: (child.value?.[0]?.image || child.image || []).map(media => media.path || media.url || media).filter(Boolean)
+        }))
+      };
+    });
+    return res.status(200).json({ ok: true, mode: "read-only", wordpressPostId: postId, wordpressUrl: url, matchedDrafts: matches.length, drafts: matches });
+  } catch (err) {
+    console.error("Postiz read-only verification failed:", err?.message || "unknown error");
+    return res.status(500).json({ ok: false, error: "Existing Postiz drafts could not be verified." });
+  }
+});
+
 app.get("/api/worker/social-poll", async (req, res) => {
   if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
   const cronSecret = process.env.CRON_SECRET;
