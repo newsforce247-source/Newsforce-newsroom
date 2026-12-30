@@ -849,6 +849,47 @@ app.get("/api/worker/approved-social-image-fix/G1pWYEu8WwZVDZ6RhjuEkAzRi5vP20Fzd
   }
 });
 
+app.get("/api/worker/verify-approved-social-image/G1pWYEu8WwZVDZ6RhjuEkAzRi5vP20Fzdo4rZZscIbs", async (_req, res) => {
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+  const markerPath = "social/approved-image-replacement-5266-v1.json";
+  try {
+    const prior = await list({ prefix: markerPath, limit: 5 });
+    const blob = (prior.blobs || []).find(item => item.pathname === markerPath);
+    if (!blob) return res.status(404).json({ ok: false, error: "No completed replacement record was found." });
+    const saved = await get(blob.url, { access: "private" });
+    const record = saved?.stream ? JSON.parse(await new Response(saved.stream).text()) : {};
+    if (record.status !== "complete" || !record.uploadedPath) return res.status(409).json({ ok: false, error: "Replacement record is not complete." });
+    const startDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const endDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const listed = await postizRequest("/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate) + "&includeAttachments=true", { method: "GET" });
+    const rows = Array.isArray(listed) ? listed : (listed.posts || listed.data || []);
+    const ids = [
+      "cmyab7kkz00f5qn064fk5x2zp",
+      "cmyab7klh00f6qn06ghvabr3f",
+      "cmyab7klw00f7qn06vmtv53af"
+    ];
+    const drafts = ids.map((id, index) => {
+      const item = rows.find(row => String(row.id || row.postId || row._id) === id);
+      const attachments = item?.attachments || [];
+      return {
+        channel: ["facebook", "instagram", "threads"][index],
+        state: item?.state || item?.status || "NOT_FOUND",
+        correctedImageAttached: attachments.some(media => media.path === record.uploadedPath),
+        attachmentCount: attachments.length
+      };
+    });
+    return res.status(200).json({
+      ok: drafts.every(item => item.state === "DRAFT" && item.correctedImageAttached),
+      mode: "read-only",
+      verifiedAt: new Date().toISOString(),
+      drafts
+    });
+  } catch (err) {
+    console.error("Postiz image verification failed:", err?.message || "unknown error");
+    return res.status(500).json({ ok: false, error: "Postiz image verification failed." });
+  }
+});
+
 app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   const postId = Number(req.body?.postId);
   if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
