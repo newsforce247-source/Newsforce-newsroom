@@ -78,7 +78,10 @@ function requireWorkerSecret(req, res, next) {
   next();
 }
 
-app.get("/api/health", (_req, res) => {
+app.get("/api/health", async (_req, res) => {
+  let sharpConfigured = false;
+  try { await import("sharp"); sharpConfigured = true; }
+  catch (err) { console.error("Sharp runtime check failed:", err?.message || "unknown error"); }
   res.json({
     service: "NewsForce publishing worker",
     status: "online",
@@ -86,7 +89,9 @@ app.get("/api/health", (_req, res) => {
     storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
     encryptionConfigured: Boolean(process.env.WORDPRESS_TOKEN_ENCRYPTION_KEY),
     workerTriggerConfigured: Boolean(process.env.WORKER_TRIGGER_SECRET),
-    postizConfigured: Boolean(process.env.POSTIZ_API_KEY)
+    postizConfigured: Boolean(process.env.POSTIZ_API_KEY),
+    sharpConfigured,
+    socialFrameConfigured: true
   });
 });
 
