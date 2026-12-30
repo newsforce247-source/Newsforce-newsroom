@@ -729,7 +729,7 @@ app.get("/api/worker/social-postiz-verify", async (req, res) => {
     }
     const startDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
     const endDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const response = await fetch("https://api.postiz.com/public/v1/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate), {
+    const response = await fetch("https://api.postiz.com/public/v1/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate) + "&includeAttachments=true", {
       headers: { Authorization: process.env.POSTIZ_API_KEY },
       signal: AbortSignal.timeout(20000)
     });
