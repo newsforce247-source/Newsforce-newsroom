@@ -687,6 +687,26 @@ app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   return res.status(result.status).json(result.body);
 });
 
+// TEMPORARY: human-review image preview for the second social-graphic test.
+// Preview-only and fixed to one already-published article; never creates Postiz drafts.
+app.get("/api/worker/preview-social-image-5267", async (_req, res) => {
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).send("Not found.");
+  try {
+    const graphic = await renderNewsForceGraphic(
+      "https://newsforce247.com/wp-content/uploads/2026/12/no2-featured-collage.jpg",
+      "Top 5 Stories of 2026: #2 — Where Are They Now? The December 14 Most Wanted Monday List, Sixteen Days Later"
+    );
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Content-Length", String(graphic.jpeg.length));
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.setHeader("X-NewsForce-Headline", graphic.headline);
+    return res.status(200).send(graphic.jpeg);
+  } catch (err) {
+    console.error("Temporary social image preview failed:", err?.message || "unknown error");
+    return res.status(500).send("Preview image could not be generated.");
+  }
+});
+
 app.get("/api/worker/social-poll", async (req, res) => {
   if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
   const cronSecret = process.env.CRON_SECRET;
