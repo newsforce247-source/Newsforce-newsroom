@@ -703,7 +703,7 @@ app.get("/api/worker/preview-social-image-5267", async (_req, res) => {
     return res.status(200).send(graphic.jpeg);
   } catch (err) {
     console.error("Temporary social image preview failed:", err?.message || "unknown error");
-    return res.status(500).send("Preview image could not be generated.");
+    return res.status(500).type("text/plain").send("Preview image could not be generated: " + String(err?.message || "unknown error").slice(0, 240));
   }
 });
 
