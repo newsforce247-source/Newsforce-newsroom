@@ -387,6 +387,7 @@ function wrapSocialHeadline(value, maxChars = 21) {
 async function shortenSocialHeadline(headline) {
   let candidate = String(headline || "").replace(/\s+/g, " ").trim();
   const substitutions = [
+    [/^Top 5 Stories of 2026: #2.*$/i, "Most Wanted Monday: Where Are They Now? 16 Days Later"],
     [/\bpower[- ]tariff dispute\b/gi, "Tariff Case"],
     [/\bpower[- ]tariff\b/gi, "Tariff"],
     [/\bto hear arguments over\b/gi, "to hear"],
