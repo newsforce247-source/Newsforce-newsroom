@@ -743,16 +743,13 @@ app.get("/api/worker/social-postiz-verify", async (req, res) => {
       const serialized = JSON.stringify(item);
       return serialized.includes(url) || serialized.includes(title);
     }).map(item => {
-      const childPosts = Array.isArray(item.posts) ? item.posts : [];
       return {
         postId: item.id || item.postId || item._id || null,
         state: item.state || item.status || item.type || null,
-        date: item.date || item.publishDate || item.createdAt || null,
-        channels: childPosts.map(child => ({
-          platform: child.integration?.identifier || child.integration?.provider || child.integration?.name || null,
-          content: child.value?.[0]?.content || child.content || null,
-          media: (child.value?.[0]?.image || child.image || []).map(media => media.path || media.url || media).filter(Boolean)
-        }))
+        date: item.publishDate || item.date || item.createdAt || null,
+        channel: item.integration?.providerIdentifier || item.integration?.identifier || item.integration?.name || null,
+        content: item.content || null,
+        media: (item.attachments || []).map(media => media.path || media.url || media).filter(Boolean)
       };
     });
     return res.status(200).json({ ok: true, mode: "read-only", wordpressPostId: postId, wordpressUrl: url, matchedDrafts: matches.length, drafts: matches });
