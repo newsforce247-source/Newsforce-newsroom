@@ -694,7 +694,7 @@ app.get("/api/worker/preview-social-image-5267", async (_req, res) => {
   try {
     const graphic = await renderNewsForceGraphic(
       "https://newsforce247.com/wp-content/uploads/2026/12/no2-featured-collage.jpg",
-      "Top 5 Stories of 2026: #2 — Where Are They Now? The December 14 Most Wanted Monday List, Sixteen Days Later"
+      "Most Wanted Monday: Where Are They Now? 16 Days Later"
     );
     res.setHeader("Content-Type", "image/jpeg");
     res.setHeader("Content-Length", String(graphic.jpeg.length));
