@@ -571,24 +571,26 @@ async function createPostizDrafts(graphic, post) {
   return { uploaded, results, channels: selected.map(item => ({ id: item.id, name: item.name, platform: item.identifier })) };
 }
 
-app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
-  const postId = Number(req.body?.postId);
-  if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
-  if (!process.env.POSTIZ_API_KEY) return res.status(503).json({ ok: false, error: "Postiz API key is not configured." });
+async function processSocialDraft(postId) {
   let state = null;
   const stateKey = String(postId);
   try {
+    if (!process.env.POSTIZ_API_KEY) return { status: 503, body: { ok: false, error: "Postiz API key is not configured." } };
     const stored = await loadToken();
     const post = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,featured_image,status", { method: "GET" });
-    if (String(post.status || "").toLowerCase() !== "publish") return res.status(422).json({ ok: false, error: "Only an already-published WordPress article can be sent to social drafts." });
+    if (String(post.status || "").toLowerCase() !== "publish") {
+      return { status: 422, body: { ok: false, error: "Only an already-published WordPress article can be sent to social drafts." } };
+    }
     const title = decodeSocialText(typeof post.title === "string" ? post.title : post.title?.rendered);
     const url = post.URL || post.link;
     const photoUrl = post.featured_image || post.featured_image_url;
-    if (!title || !url || !photoUrl) return res.status(422).json({ ok: false, error: "The published article is missing its headline, URL, or featured image. No Postiz draft was created." });
+    if (!title || !url || !photoUrl) {
+      return { status: 422, body: { ok: false, error: "The published article is missing its headline, URL, or featured image. No Postiz draft was created." } };
+    }
 
     state = await readSocialState();
     if (state.posts[stateKey]) {
-      return res.status(409).json({ ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: state.posts[stateKey] });
+      return { status: 409, body: { ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: state.posts[stateKey] } };
     }
     state.posts[stateKey] = { status: "processing", startedAt: new Date().toISOString(), wordpressUrl: url };
     await writeSocialState(state);
@@ -606,21 +608,24 @@ app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
       channels: postiz.channels
     };
     await writeSocialState(state);
-    return res.status(201).json({
-      ok: true,
-      mode: "draft-only",
-      wordpressPostId: postId,
-      wordpressUrl: url,
-      originalHeadline: title,
-      graphicHeadline: graphic.headline,
-      graphicLines: graphic.lines,
-      graphicWidth: graphic.width,
-      graphicHeight: graphic.height,
-      graphicUrl: postiz.uploaded.path,
-      channels: postiz.channels,
-      postizPostIds: state.posts[stateKey].postizPostIds,
-      message: "Three Postiz drafts were created. Nothing was scheduled or published."
-    });
+    return {
+      status: 201,
+      body: {
+        ok: true,
+        mode: "draft-only",
+        wordpressPostId: postId,
+        wordpressUrl: url,
+        originalHeadline: title,
+        graphicHeadline: graphic.headline,
+        graphicLines: graphic.lines,
+        graphicWidth: graphic.width,
+        graphicHeight: graphic.height,
+        graphicUrl: postiz.uploaded.path,
+        channels: postiz.channels,
+        postizPostIds: state.posts[stateKey].postizPostIds,
+        message: "Three Postiz drafts were created. Nothing was scheduled or published."
+      }
+    };
   } catch (err) {
     if (state && !state.posts[stateKey]?.status?.includes("draft_created")) {
       state.posts[stateKey] = {
@@ -631,8 +636,22 @@ app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
       await writeSocialState(state).catch(() => {});
     }
     console.error("NewsForce social draft workflow failed:", err?.message || "unknown error");
-    return res.status(422).json({ ok: false, error: err?.message || "The social draft workflow failed. No public post was published." });
+    return { status: 422, body: { ok: false, error: err?.message || "The social draft workflow failed. No public post was published." } };
   }
+}
+
+app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
+  const postId = Number(req.body?.postId);
+  if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
+  const result = await processSocialDraft(postId);
+  return res.status(result.status).json(result.body);
+});
+
+// One-time preview-only test hook. Removed after the first draft test.
+app.get("/api/worker/social-draft-once-9f7d2a4c81e3b6a0", async (_req, res) => {
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+  const result = await processSocialDraft(5266);
+  return res.status(result.status).json(result.body);
 });
 
 
