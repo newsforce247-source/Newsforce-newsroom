@@ -80,8 +80,30 @@ function requireWorkerSecret(req, res, next) {
 
 app.get("/api/health", async (_req, res) => {
   let sharpConfigured = false;
-  try { await import("sharp"); sharpConfigured = true; }
-  catch (err) { console.error("Sharp runtime check failed:", err?.message || "unknown error"); }
+  let frameConfigured = false;
+  let postizApiReachable = false;
+  let requiredPostizChannelsReady = false;
+  try {
+    const sharp = (await import("sharp")).default;
+    sharpConfigured = true;
+    const frameBytes = await fetchSocialImage(SOCIAL_FRAME_URL, 5000000);
+    const frameMeta = await sharp(frameBytes).metadata();
+    frameConfigured = frameMeta.width === 895 && frameMeta.height === 1120 && frameMeta.hasAlpha === true;
+  } catch (err) { console.error("Social graphics health check failed:", err?.message || "unknown error"); }
+  if (process.env.POSTIZ_API_KEY) {
+    try {
+      const response = await fetch("https://api.postiz.com/public/v1/integrations", {
+        headers: { Authorization: process.env.POSTIZ_API_KEY },
+        signal: AbortSignal.timeout(12000)
+      });
+      const data = await response.json().catch(() => []);
+      postizApiReachable = response.ok;
+      const integrations = Array.isArray(data) ? data : (data.integrations || data.data || []);
+      requiredPostizChannelsReady = ["facebook", "instagram", "threads"].every(platform =>
+        integrations.filter(item => item.identifier === platform && item.disabled !== true).length === 1
+      );
+    } catch (err) { console.error("Postiz health check failed:", err?.message || "unknown error"); }
+  }
   res.json({
     service: "NewsForce publishing worker",
     status: "online",
@@ -90,8 +112,10 @@ app.get("/api/health", async (_req, res) => {
     encryptionConfigured: Boolean(process.env.WORDPRESS_TOKEN_ENCRYPTION_KEY),
     workerTriggerConfigured: Boolean(process.env.WORKER_TRIGGER_SECRET),
     postizConfigured: Boolean(process.env.POSTIZ_API_KEY),
+    postizApiReachable,
+    requiredPostizChannelsReady,
     sharpConfigured,
-    socialFrameConfigured: true
+    socialFrameConfigured: frameConfigured
   });
 });
 
