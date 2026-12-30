@@ -661,6 +661,36 @@ async function processSocialDraft(postId) {
   }
 }
 
+app.post("/api/worker/social-render-preview", requireWorkerSecret, async (req, res) => {
+  try {
+    const postId = Number(req.body?.postId);
+    if (!Number.isSafeInteger(postId) || postId <= 0) {
+      return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
+    }
+    const stored = await loadToken();
+    const post = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,featured_image,status", { method: "GET" });
+    if (String(post.status || "").toLowerCase() !== "publish") {
+      return res.status(422).json({ ok: false, error: "Only an already-published article can be rendered." });
+    }
+    const title = decodeSocialText(typeof post.title === "string" ? post.title : post.title?.rendered);
+    const photoUrl = post.featured_image || post.featured_image_url;
+    if (!title || !post.URL || !photoUrl) {
+      return res.status(422).json({ ok: false, error: "The article is missing its headline, URL, or featured image." });
+    }
+    const graphic = await renderNewsForceGraphic(photoUrl, title);
+    res.setHeader("Content-Type", "image/jpeg");
+    res.setHeader("Content-Disposition", 'inline; filename="newsforce-preview-' + postId + '.jpg"');
+    res.setHeader("X-NewsForce-Headline", encodeURIComponent(graphic.headline));
+    res.setHeader("X-NewsForce-Lines", encodeURIComponent(JSON.stringify(graphic.lines)));
+    res.setHeader("X-NewsForce-Width", String(graphic.width));
+    res.setHeader("X-NewsForce-Height", String(graphic.height));
+    return res.status(200).send(graphic.jpeg);
+  } catch (err) {
+    console.error("NewsForce social render preview failed:", err?.message || "unknown error");
+    return res.status(422).json({ ok: false, error: err?.message || "The image preview could not be rendered." });
+  }
+});
+
 app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   const postId = Number(req.body?.postId);
   if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
