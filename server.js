@@ -726,7 +726,7 @@ app.get("/api/worker/approve-schedule-once", async (req, res) => {
       wordpressPostId: 5266,
       date: "2026-12-31T16:30:00.000Z",
       headline: "Ohio Supreme Court to Hear AEP Data Center Tariff Case Jan. 5",
-      url: "https://newsforce247.com/ohio-supreme-court-to-hear-aep-data-center-tariff-case-jan-5/",
+      url: "https://newsforce247.com/ohio-supreme-court-hear-aep-data-center-power-tariff-dispute-jan-5/",
       imageUrl: "https://uploads.postiz.com/SSMIdISTJu.jpg"
     }
   ];
