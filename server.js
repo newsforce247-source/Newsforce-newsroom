@@ -595,7 +595,8 @@ async function processSocialDraft(postId) {
     state = await readSocialState();
     if (state.posts[stateKey]) {
       const prior = state.posts[stateKey];
-      const safeHeadlineRetry = prior.status === "failed" && String(prior.error || "").startsWith("Headline shortening failed");
+      const priorError = String(prior.error || "");
+      const safeHeadlineRetry = prior.status === "failed" && (priorError.startsWith("Headline shortening failed") || priorError.startsWith("Headline shortening did not complete"));
       if (!safeHeadlineRetry) {
         return { status: 409, body: { ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: prior } };
       }
