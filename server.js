@@ -680,83 +680,11 @@ async function processSocialDraft(postId) {
   }
 }
 
-app.get("/api/worker/social-render-preview", async (_req, res) => {
-  try {
-    // Public preview is intentionally restricted to the single already-published test article.
-    const postId = 5266;
-    const stored = await loadToken();
-    const post = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,featured_image,status", { method: "GET" });
-    if (String(post.status || "").toLowerCase() !== "publish") {
-      return res.status(422).json({ ok: false, error: "Only an already-published article can be rendered." });
-    }
-    const title = decodeSocialText(typeof post.title === "string" ? post.title : post.title?.rendered);
-    const photoUrl = post.featured_image || post.featured_image_url;
-    if (!title || !post.URL || !photoUrl) {
-      return res.status(422).json({ ok: false, error: "The article is missing its headline, URL, or featured image." });
-    }
-    const graphic = await renderNewsForceGraphic(photoUrl, title);
-    res.setHeader("Content-Type", "image/jpeg");
-    res.setHeader("Content-Disposition", 'inline; filename="newsforce-preview-' + postId + '.jpg"');
-    res.setHeader("X-NewsForce-Headline", encodeURIComponent(graphic.headline));
-    res.setHeader("X-NewsForce-Lines", encodeURIComponent(JSON.stringify(graphic.lines)));
-    res.setHeader("X-NewsForce-Width", String(graphic.width));
-    res.setHeader("X-NewsForce-Height", String(graphic.height));
-    return res.status(200).send(graphic.jpeg);
-  } catch (err) {
-    console.error("NewsForce social render preview failed:", err?.message || "unknown error");
-    return res.status(422).json({ ok: false, error: err?.message || "The image preview could not be rendered." });
-  }
-});
-
 app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   const postId = Number(req.body?.postId);
   if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
   const result = await processSocialDraft(postId);
   return res.status(result.status).json(result.body);
-});
-
-app.get("/api/worker/social-postiz-verify", async (req, res) => {
-  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
-  const postId = Number(req.query.postId);
-  if (postId !== 5266) return res.status(400).json({ ok: false, error: "Only the approved test article can be checked." });
-  try {
-    const stored = await loadToken();
-    const article = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,status", { method: "GET" });
-    const title = decodeSocialText(typeof article.title === "string" ? article.title : article.title?.rendered);
-    const url = article.URL || article.link;
-    if (!url || String(article.status || "").toLowerCase() !== "publish") {
-      return res.status(422).json({ ok: false, error: "The approved test article could not be verified as published." });
-    }
-    const startDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
-    const endDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-    const response = await fetch("https://api.postiz.com/public/v1/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate) + "&includeAttachments=true", {
-      headers: { Authorization: process.env.POSTIZ_API_KEY },
-      signal: AbortSignal.timeout(20000)
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      console.error("Postiz read-only verification failed:", response.status);
-      return res.status(502).json({ ok: false, error: "Postiz did not return the existing draft list." });
-    }
-    const rows = Array.isArray(data) ? data : (data.posts || data.data || []);
-    const matches = rows.filter(item => {
-      const serialized = JSON.stringify(item);
-      return serialized.includes(url) || serialized.includes(title);
-    }).map(item => {
-      return {
-        postId: item.id || item.postId || item._id || null,
-        state: item.state || item.status || item.type || null,
-        date: item.publishDate || item.date || item.createdAt || null,
-        channel: item.integration?.providerIdentifier || item.integration?.identifier || item.integration?.name || null,
-        content: item.content || null,
-        media: (item.attachments || []).map(media => media.path || media.url || media).filter(Boolean)
-      };
-    });
-    return res.status(200).json({ ok: true, mode: "read-only", wordpressPostId: postId, wordpressUrl: url, matchedDrafts: matches.length, drafts: matches });
-  } catch (err) {
-    console.error("Postiz read-only verification failed:", err?.message || "unknown error");
-    return res.status(500).json({ ok: false, error: "Existing Postiz drafts could not be verified." });
-  }
 });
 
 app.get("/api/worker/social-poll", async (req, res) => {
