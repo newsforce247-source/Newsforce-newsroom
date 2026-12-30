@@ -85,7 +85,8 @@ app.get("/api/health", (_req, res) => {
     oauthConfigured: Boolean(process.env.WORDPRESS_CLIENT_ID && process.env.WORDPRESS_CLIENT_SECRET),
     storageConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
     encryptionConfigured: Boolean(process.env.WORDPRESS_TOKEN_ENCRYPTION_KEY),
-    workerTriggerConfigured: Boolean(process.env.WORKER_TRIGGER_SECRET)
+    workerTriggerConfigured: Boolean(process.env.WORKER_TRIGGER_SECRET),
+    postizConfigured: Boolean(process.env.POSTIZ_API_KEY)
   });
 });
 
@@ -319,4 +320,284 @@ app.post("/api/worker/research-draft",requireWorkerSecret,async(req,res)=>{
 });
 
 app.get("/", (_req, res) => res.status(200).send("NewsForce publishing worker"));
+
+
+// NewsForce branded social graphics and Postiz draft delivery.
+// This endpoint is intentionally draft-only: it never schedules or publishes.
+const SOCIAL_FRAME_URL = process.env.NEWSFORCE_SOCIAL_FRAME_URL || "https://newsforce247.com/wp-content/uploads/2026/12/newsforce-social-frame.png";
+const SOCIAL_STATE_PATH = "social/postiz-drafts-v1.json";
+const SOCIAL_WIDTH = 895;
+const SOCIAL_HEIGHT = 1120;
+const SOCIAL_PHOTO_HEIGHT = 710;
+
+function decodeSocialText(value) {
+  return String(value || "")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&hellip;/g, "…").replace(/&mdash;/g, "—").replace(/&ndash;/g, "–")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+}
+function wrapSocialHeadline(value, maxChars = 21) {
+  const words = String(value || "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  const lines = [];
+  let line = "";
+  for (const word of words) {
+    const candidate = line ? line + " " + word : word;
+    if (line && candidate.length > maxChars) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+async function shortenSocialHeadline(headline) {
+  const originalLines = wrapSocialHeadline(headline, 21);
+  if (originalLines.length <= 3) return { headline, lines: originalLines };
+  if (!process.env.OPENAI_API_KEY) throw new Error("The article headline is too long for the three-line frame and headline-shortening AI is not configured.");
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + process.env.OPENAI_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: process.env.OPENAI_MODEL || "gpt-6.3-astra",
+      store: false,
+      max_output_tokens: 100,
+      instructions: "Rewrite the supplied published news headline as a concise social graphic headline. Preserve the essential subject, action, names, place, and material timing. Do not add facts, change the meaning, or introduce claims. Aim for 45-58 characters. Return only the rewritten headline on one line, with no quotation marks or explanation.",
+      input: headline
+    }),
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error("Headline shortening did not complete; no social draft was created.");
+  const shortened = String(data.output_text || (data.output || []).flatMap(x => x.content || []).find(x => x.type === "output_text")?.text || "").replace(/[\r\n"]/g, " ").replace(/\s+/g, " ").trim();
+  if (!shortened) throw new Error("Headline shortening returned no usable text.");
+  const lines = wrapSocialHeadline(shortened, 21);
+  if (lines.length > 3) throw new Error("The shortened headline still exceeds the three-line graphic limit.");
+  return { headline: shortened, lines };
+}
+function escapeSvgText(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+async function fetchSocialImage(url, maxBytes = 20000000) {
+  let current = url;
+  for (let hop = 0; hop < 4; hop++) {
+    await assertImageHttps(current);
+    const response = await fetch(current, {
+      redirect: "manual",
+      headers: { "User-Agent": "NewsForceSocialGraphics/1.0 (+https://newsforce247.com)", Accept: "image/jpeg,image/png,image/webp,image/avif" },
+      signal: AbortSignal.timeout(20000)
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+      if (!location || hop === 3) throw new Error("Image host returned too many redirects.");
+      current = new URL(location, current).toString();
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("An article image or the NewsForce frame could not be downloaded.");
+    }
+    const contentType = (response.headers.get("content-type") || "").split(";")[0].toLowerCase();
+    if (!["image/jpeg", "image/png", "image/webp", "image/avif"].includes(contentType)) {
+      await response.body?.cancel();
+      throw new Error("An article image or the NewsForce frame returned an unsupported image type.");
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > maxBytes) throw new Error("An image is empty or exceeds the 20 MB safety limit.");
+    return bytes;
+  }
+  throw new Error("Image download did not complete.");
+}
+async function renderNewsForceGraphic(photoUrl, originalHeadline) {
+  const sharp = (await import("sharp")).default;
+  const { headline, lines } = await shortenSocialHeadline(originalHeadline);
+  const [photoBuffer, frameBuffer] = await Promise.all([
+    fetchSocialImage(photoUrl),
+    fetchSocialImage(SOCIAL_FRAME_URL, 5000000)
+  ]);
+  const frameMeta = await sharp(frameBuffer).metadata();
+  if (frameMeta.width !== SOCIAL_WIDTH || frameMeta.height !== SOCIAL_HEIGHT || frameMeta.hasAlpha !== true) {
+    throw new Error("The stored NewsForce frame is not the original 895 × 1120 transparent PNG.");
+  }
+  const photoLayer = await sharp(photoBuffer)
+    .rotate()
+    .resize(SOCIAL_WIDTH, SOCIAL_PHOTO_HEIGHT, { fit: "cover", position: "attention" })
+    .png()
+    .toBuffer();
+  const base = await sharp({
+    create: { width: SOCIAL_WIDTH, height: SOCIAL_HEIGHT, channels: 4, background: { r: 0, g: 48, b: 90, alpha: 0 } }
+  }).composite([{ input: photoLayer, left: 0, top: 0 }]).png().toBuffer();
+
+  const fontSize = Math.max(46, 62 - Math.max(0, ...lines.map(line => line.length - 20)) * 4);
+  const lineHeight = Math.round(fontSize * 1.08);
+  const firstBaseline = Math.round(850 - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.34);
+  const textNodes = lines.map((line, index) =>
+    '<text x="447.5" y="' + (firstBaseline + index * lineHeight) + '" text-anchor="middle">' + escapeSvgText(line) + "</text>"
+  ).join("");
+  const textSvg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="895" height="1120">' +
+    '<g fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="' + fontSize + '" font-weight="700">' +
+    textNodes + "</g></svg>"
+  );
+  const jpeg = await sharp(base)
+    .composite([{ input: frameBuffer, left: 0, top: 0 }, { input: textSvg, left: 0, top: 0 }])
+    .flatten({ background: "#00305A" })
+    .jpeg({ quality: 92, mozjpeg: true })
+    .toBuffer();
+  return { jpeg, headline, lines, width: SOCIAL_WIDTH, height: SOCIAL_HEIGHT };
+}
+async function readSocialState() {
+  const result = await list({ prefix: SOCIAL_STATE_PATH, limit: 10 });
+  const blob = (result.blobs || []).find(item => item.pathname === SOCIAL_STATE_PATH);
+  if (!blob) return { version: 1, posts: {} };
+  const stored = await get(blob.url, { access: "private" });
+  if (!stored || !stored.stream) throw new Error("The private social-draft state file could not be read.");
+  const parsed = JSON.parse(await new Response(stored.stream).text());
+  return parsed && parsed.posts ? parsed : { version: 1, posts: {} };
+}
+async function writeSocialState(state) {
+  await put(SOCIAL_STATE_PATH, JSON.stringify(state), {
+    access: "private",
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: "application/json"
+  });
+}
+async function postizRequest(path, options = {}) {
+  const key = process.env.POSTIZ_API_KEY;
+  if (!key) throw new Error("Postiz API key is not configured for this deployment.");
+  const response = await fetch("https://api.postiz.com/public/v1" + path, {
+    ...options,
+    headers: { Authorization: key, ...(options.headers || {}) },
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    console.error("Postiz API request failed:", response.status);
+    throw new Error("Postiz rejected the draft request (HTTP " + response.status + ").");
+  }
+  return data;
+}
+async function createPostizDrafts(graphic, post) {
+  const integrationsData = await postizRequest("/integrations", { method: "GET" });
+  const integrations = Array.isArray(integrationsData) ? integrationsData : (integrationsData.integrations || integrationsData.data || []);
+  const selected = [];
+  for (const platform of ["facebook", "instagram", "threads"]) {
+    const matches = integrations.filter(item => item.identifier === platform && item.disabled !== true);
+    if (matches.length !== 1) {
+      throw new Error(matches.length === 0
+        ? "Postiz does not have exactly one active " + platform + " connection."
+        : "Postiz has multiple active " + platform + " connections; account selection is required before creating drafts.");
+    }
+    selected.push(matches[0]);
+  }
+  const form = new FormData();
+  form.append("file", new Blob([graphic.jpeg], { type: "image/jpeg" }), "newsforce-" + post.ID + ".jpg");
+  form.append("adjust", "false");
+  const uploadResponse = await fetch("https://api.postiz.com/public/v1/upload", {
+    method: "POST",
+    headers: { Authorization: process.env.POSTIZ_API_KEY },
+    body: form,
+    signal: AbortSignal.timeout(45000)
+  });
+  const uploaded = await uploadResponse.json().catch(() => ({}));
+  if (!uploadResponse.ok || !uploaded.id || !uploaded.path) {
+    console.error("Postiz media upload failed:", uploadResponse.status);
+    throw new Error("Postiz did not confirm the branded image upload.");
+  }
+  const caption = graphic.headline + "\n\nRead the full story: " + post.URL + "\n\nOne Ohio. Every Story.";
+  const payload = {
+    type: "draft",
+    date: new Date().toISOString(),
+    shortLink: false,
+    tags: [],
+    posts: selected.map(integration => ({
+      integration: { id: integration.id },
+      value: [{
+        content: caption,
+        image: [{ id: uploaded.id, path: uploaded.path, alt: "NewsForce branded graphic: " + graphic.headline }]
+      }]
+    }))
+  };
+  const created = await postizRequest("/posts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  const results = Array.isArray(created) ? created : (created.posts || created.data || []);
+  if (!Array.isArray(results) || results.length !== selected.length) {
+    throw new Error("Postiz did not confirm all three channel drafts.");
+  }
+  return { uploaded, results, channels: selected.map(item => ({ id: item.id, name: item.name, platform: item.identifier })) };
+}
+
+app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
+  const postId = Number(req.body?.postId);
+  if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
+  if (!process.env.POSTIZ_API_KEY) return res.status(503).json({ ok: false, error: "Postiz API key is not configured." });
+  let state = null;
+  const stateKey = String(postId);
+  try {
+    const stored = await loadToken();
+    const post = await wpRequest(stored, "/posts/" + postId + "?fields=ID,title,URL,featured_image,status", { method: "GET" });
+    if (String(post.status || "").toLowerCase() !== "publish") return res.status(422).json({ ok: false, error: "Only an already-published WordPress article can be sent to social drafts." });
+    const title = decodeSocialText(typeof post.title === "string" ? post.title : post.title?.rendered);
+    const url = post.URL || post.link;
+    const photoUrl = post.featured_image || post.featured_image_url;
+    if (!title || !url || !photoUrl) return res.status(422).json({ ok: false, error: "The published article is missing its headline, URL, or featured image. No Postiz draft was created." });
+
+    state = await readSocialState();
+    if (state.posts[stateKey]) {
+      return res.status(409).json({ ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: state.posts[stateKey] });
+    }
+    state.posts[stateKey] = { status: "processing", startedAt: new Date().toISOString(), wordpressUrl: url };
+    await writeSocialState(state);
+
+    const graphic = await renderNewsForceGraphic(photoUrl, title);
+    const postiz = await createPostizDrafts(graphic, { ID: postId, URL: url });
+    state.posts[stateKey] = {
+      status: "draft_created",
+      completedAt: new Date().toISOString(),
+      wordpressUrl: url,
+      originalHeadline: title,
+      graphicHeadline: graphic.headline,
+      imageUrl: postiz.uploaded.path,
+      postizPostIds: postiz.results.map(item => item.postId).filter(Boolean),
+      channels: postiz.channels
+    };
+    await writeSocialState(state);
+    return res.status(201).json({
+      ok: true,
+      mode: "draft-only",
+      wordpressPostId: postId,
+      wordpressUrl: url,
+      originalHeadline: title,
+      graphicHeadline: graphic.headline,
+      graphicLines: graphic.lines,
+      graphicWidth: graphic.width,
+      graphicHeight: graphic.height,
+      graphicUrl: postiz.uploaded.path,
+      channels: postiz.channels,
+      postizPostIds: state.posts[stateKey].postizPostIds,
+      message: "Three Postiz drafts were created. Nothing was scheduled or published."
+    });
+  } catch (err) {
+    if (state && !state.posts[stateKey]?.status?.includes("draft_created")) {
+      state.posts[stateKey] = {
+        status: "failed",
+        failedAt: new Date().toISOString(),
+        error: String(err?.message || "Social draft workflow failed").slice(0, 240)
+      };
+      await writeSocialState(state).catch(() => {});
+    }
+    console.error("NewsForce social draft workflow failed:", err?.message || "unknown error");
+    return res.status(422).json({ ok: false, error: err?.message || "The social draft workflow failed. No public post was published." });
+  }
+});
+
+
 export default app;
