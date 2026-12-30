@@ -1,6 +1,7 @@
 import express from "express";
 import { randomBytes, createCipheriv, createDecipheriv, timingSafeEqual, createHash } from "node:crypto";
 import { put, list, get } from "@vercel/blob";
+import * as fontkit from "fontkit";
 
 const app = express();
 app.disable("x-powered-by");
@@ -480,18 +481,36 @@ async function renderNewsForceGraphic(photoUrl, originalHeadline) {
     .flatten({ background: "#00305A" })
     .png()
     .toBuffer();
+  // Convert each headline glyph to vector paths using a bundled font.
+  // This avoids relying on fonts installed in the Vercel serverless runtime.
+  const fontPath = new URL("./node_modules/@fontsource/roboto/files/roboto-latin-700-normal.woff2", import.meta.url).pathname;
+  const font = fontkit.openSync(fontPath);
   const fontSize = Math.max(46, 60 - Math.max(0, ...lines.map(line => line.length - 20)) * 3);
+  const scale = fontSize / font.unitsPerEm;
   const lineHeight = Math.round(fontSize * 1.12);
   const firstCenter = Math.round(850 - ((lines.length - 1) * lineHeight) / 2);
-  const textNodes = lines.map((line, index) =>
-    '<text x="447.5" y="' + (firstCenter + index * lineHeight) + '" text-anchor="middle" dominant-baseline="middle">' + escapeSvgText(line) + "</text>"
-  ).join("");
+  const textNodes = lines.map((line, index) => {
+    const run = font.layout(line);
+    const lineWidth = run.advanceWidth * scale;
+    let cursorX = (SOCIAL_WIDTH - lineWidth) / 2;
+    const centerY = firstCenter + index * lineHeight;
+    const baselineY = centerY + ((font.ascent + font.descent) / 2) * scale;
+    const glyphNodes = run.glyphs.map((glyph, glyphIndex) => {
+      const position = run.positions[glyphIndex];
+      const x = cursorX + position.xOffset * scale;
+      const y = baselineY - position.yOffset * scale;
+      cursorX += position.xAdvance * scale;
+      return '<path d="' + glyph.path.toSVG() + '" transform="translate(' + x.toFixed(2) + ' ' + y.toFixed(2) + ') scale(' + scale.toFixed(6) + ' ' + (-scale).toFixed(6) + ')"/>';
+    }).join("");
+    return glyphNodes;
+  }).join("");
   const textSvg = Buffer.from(
     '<svg xmlns="http://www.w3.org/2000/svg" width="895" height="1120" viewBox="0 0 895 1120">' +
-    '<g fill="#ffffff" font-family="DejaVu Sans, Arial, sans-serif" font-size="' + fontSize + '" font-weight="700">' +
-    textNodes + "</g></svg>"
+    '<g fill="#ffffff">' + textNodes + "</g></svg>"
   );
   const textLayer = await sharp(textSvg).png().toBuffer();
+  const textLayerMeta = await sharp(textLayer).metadata();
+  if (!textLayerMeta.width || !textLayerMeta.height) throw new Error("Headline text layer could not be rasterized.");
   const jpeg = await sharp(framed)
     .composite([{ input: textLayer, left: 0, top: 0 }])
     .jpeg({ quality: 92, mozjpeg: true })
