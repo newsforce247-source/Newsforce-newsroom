@@ -561,7 +561,10 @@ async function createPostizDrafts(graphic, post) {
       value: [{
         content: caption,
         image: [{ id: uploaded.id, path: uploaded.path, alt: "NewsForce branded graphic: " + graphic.headline }]
-      }]
+      }],
+      settings: integration.identifier === "instagram"
+        ? { __type: "instagram", post_type: "post", is_trial_reel: false, collaborators: [] }
+        : { __type: integration.identifier }
     }))
   };
   const created = await postizRequest("/posts", {
@@ -597,7 +600,7 @@ async function processSocialDraft(postId) {
     if (state.posts[stateKey]) {
       const prior = state.posts[stateKey];
       const priorError = String(prior.error || "");
-      const safeHeadlineRetry = prior.status === "failed" && priorError.startsWith("Headline");
+      const safeHeadlineRetry = prior.status === "failed" && (priorError.startsWith("Headline") || priorError.startsWith("Postiz rejected the draft request (HTTP 400)"));
       if (!safeHeadlineRetry) {
         return { status: 409, body: { ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: prior } };
       }
