@@ -391,7 +391,7 @@ async function shortenSocialHeadline(headline) {
     method: "POST",
     headers: { Authorization: "Bearer " + process.env.OPENAI_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: process.env.OPENAI_MODEL || "gpt-6.3-astra",
+      model: process.env.OPENAI_HEADLINE_MODEL || "gpt-6-luna",
       store: false,
       max_output_tokens: 100,
       instructions: "Rewrite the supplied published news headline as a concise social graphic headline. Preserve the essential subject, action, names, place, and material timing. Do not add facts, change the meaning, or introduce claims. Aim for 45-58 characters. Return only the rewritten headline on one line, with no quotation marks or explanation.",
@@ -400,7 +400,11 @@ async function shortenSocialHeadline(headline) {
     signal: AbortSignal.timeout(30000)
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error("Headline shortening did not complete; no social draft was created.");
+  if (!response.ok) {
+    const detail = String(data.error?.message || data.message || "OpenAI rejected the request").slice(0, 180);
+    console.error("Headline shortening failed:", response.status, detail);
+    throw new Error("Headline shortening failed (HTTP " + response.status + "): " + detail);
+  }
   const shortened = String(data.output_text || (data.output || []).flatMap(x => x.content || []).find(x => x.type === "output_text")?.text || "").replace(/[\r\n"]/g, " ").replace(/\s+/g, " ").trim();
   if (!shortened) throw new Error("Headline shortening returned no usable text.");
   const lines = wrapSocialHeadline(shortened, 21);
@@ -590,7 +594,12 @@ async function processSocialDraft(postId) {
 
     state = await readSocialState();
     if (state.posts[stateKey]) {
-      return { status: 409, body: { ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: state.posts[stateKey] } };
+      const prior = state.posts[stateKey];
+      const safeHeadlineRetry = prior.status === "failed" && String(prior.error || "").startsWith("Headline shortening failed");
+      if (!safeHeadlineRetry) {
+        return { status: 409, body: { ok: false, error: "This article already has a social workflow record; duplicate drafts are blocked.", existing: prior } };
+      }
+      delete state.posts[stateKey];
     }
     state.posts[stateKey] = { status: "processing", startedAt: new Date().toISOString(), wordpressUrl: url };
     await writeSocialState(state);
