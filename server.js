@@ -473,20 +473,27 @@ async function renderNewsForceGraphic(photoUrl, originalHeadline) {
     create: { width: SOCIAL_WIDTH, height: SOCIAL_HEIGHT, channels: 4, background: { r: 0, g: 48, b: 90, alpha: 0 } }
   }).composite([{ input: photoLayer, left: 0, top: 0 }]).png().toBuffer();
 
-  const fontSize = Math.max(46, 62 - Math.max(0, ...lines.map(line => line.length - 20)) * 4);
-  const lineHeight = Math.round(fontSize * 1.08);
-  const firstBaseline = Math.round(850 - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.34);
+  // First flatten the photo and the exact transparent NewsForce frame.
+  // Then rasterize the headline as its own PNG layer and composite it last.
+  const framed = await sharp(base)
+    .composite([{ input: frameBuffer, left: 0, top: 0 }])
+    .flatten({ background: "#00305A" })
+    .png()
+    .toBuffer();
+  const fontSize = Math.max(46, 60 - Math.max(0, ...lines.map(line => line.length - 20)) * 3);
+  const lineHeight = Math.round(fontSize * 1.12);
+  const firstCenter = Math.round(850 - ((lines.length - 1) * lineHeight) / 2);
   const textNodes = lines.map((line, index) =>
-    '<text x="447.5" y="' + (firstBaseline + index * lineHeight) + '" text-anchor="middle">' + escapeSvgText(line) + "</text>"
+    '<text x="447.5" y="' + (firstCenter + index * lineHeight) + '" text-anchor="middle" dominant-baseline="middle">' + escapeSvgText(line) + "</text>"
   ).join("");
   const textSvg = Buffer.from(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="895" height="1120">' +
-    '<g fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="' + fontSize + '" font-weight="700">' +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="895" height="1120" viewBox="0 0 895 1120">' +
+    '<g fill="#ffffff" font-family="DejaVu Sans, Arial, sans-serif" font-size="' + fontSize + '" font-weight="700">' +
     textNodes + "</g></svg>"
   );
-  const jpeg = await sharp(base)
-    .composite([{ input: frameBuffer, left: 0, top: 0 }, { input: textSvg, left: 0, top: 0 }])
-    .flatten({ background: "#00305A" })
+  const textLayer = await sharp(textSvg).png().toBuffer();
+  const jpeg = await sharp(framed)
+    .composite([{ input: textLayer, left: 0, top: 0 }])
     .jpeg({ quality: 92, mozjpeg: true })
     .toBuffer();
   return { jpeg, headline, lines, width: SOCIAL_WIDTH, height: SOCIAL_HEIGHT };
