@@ -680,6 +680,92 @@ async function processSocialDraft(postId) {
   }
 }
 
+app.post("/api/worker/replace-approved-social-image", requireWorkerSecret, async (req, res) => {
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+  const requestedPostId = Number(req.body?.wordpressPostId);
+  if (requestedPostId !== 5266) return res.status(400).json({ ok: false, error: "Only the approved test article can be updated." });
+  const approvedIds = [
+    "cmyab7kkz00f5qn064fk5x2zp",
+    "cmyab7klh00f6qn06ghvabr3f",
+    "cmyab7klw00f7qn06vmtv53af"
+  ];
+  try {
+    const stored = await loadToken();
+    const article = await wpRequest(stored, "/posts/5266?fields=ID,title,URL,featured_image,status", { method: "GET" });
+    if (String(article.status || "").toLowerCase() !== "publish") {
+      return res.status(422).json({ ok: false, error: "The source WordPress article is no longer published." });
+    }
+    const title = decodeSocialText(typeof article.title === "string" ? article.title : article.title?.rendered);
+    const photoUrl = article.featured_image || article.featured_image_url;
+    if (!title || !photoUrl) return res.status(422).json({ ok: false, error: "The source article is missing its headline or featured image." });
+
+    const startDate = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const endDate = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const listed = await postizRequest("/posts?startDate=" + encodeURIComponent(startDate) + "&endDate=" + encodeURIComponent(endDate) + "&includeAttachments=true", { method: "GET" });
+    const rows = Array.isArray(listed) ? listed : (listed.posts || listed.data || []);
+    const existing = approvedIds.map(id => rows.find(item => String(item.id || item.postId || item._id) === id));
+    if (existing.some(item => !item)) {
+      return res.status(409).json({ ok: false, error: "One or more approved drafts could not be found. No attachments were changed." });
+    }
+    if (existing.some(item => String(item.state || item.status || "").toUpperCase() !== "DRAFT")) {
+      return res.status(409).json({ ok: false, error: "All three posts must still be drafts. No attachments were changed." });
+    }
+
+    const graphic = await renderNewsForceGraphic(photoUrl, title);
+    const form = new FormData();
+    form.append("file", new Blob([graphic.jpeg], { type: "image/jpeg" }), "newsforce-5266-approved.jpg");
+    form.append("adjust", "false");
+    const uploadResponse = await fetch("https://api.postiz.com/public/v1/upload", {
+      method: "POST",
+      headers: { Authorization: process.env.POSTIZ_API_KEY },
+      body: form,
+      signal: AbortSignal.timeout(45000)
+    });
+    const uploaded = await uploadResponse.json().catch(() => ({}));
+    if (!uploadResponse.ok || !uploaded.id || !uploaded.path) {
+      console.error("Postiz replacement media upload failed:", uploadResponse.status);
+      return res.status(502).json({ ok: false, error: "Postiz did not confirm the corrected graphic upload. Existing drafts were not changed." });
+    }
+
+    const updated = [];
+    for (let i = 0; i < approvedIds.length; i++) {
+      const id = approvedIds[i];
+      const response = await fetch("https://api.postiz.com/public/v1/posts/" + encodeURIComponent(id) + "/attachments", {
+        method: "PUT",
+        headers: { Authorization: process.env.POSTIZ_API_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ attachments: [{ id: uploaded.id, path: uploaded.path, alt: "NewsForce branded graphic: " + graphic.headline }] }),
+        signal: AbortSignal.timeout(30000)
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        console.error("Postiz attachment replacement failed for approved draft:", response.status);
+        return res.status(502).json({
+          ok: false,
+          partial: updated.length > 0,
+          updatedChannels: updated,
+          failedChannel: ["facebook", "instagram", "threads"][i],
+          error: "Postiz rejected an attachment replacement. No posts were scheduled or published."
+        });
+      }
+      updated.push(["facebook", "instagram", "threads"][i]);
+    }
+    return res.status(200).json({
+      ok: true,
+      mode: "draft-only",
+      wordpressPostId: 5266,
+      headline: graphic.headline,
+      lines: graphic.lines,
+      dimensions: [graphic.width, graphic.height],
+      updatedChannels: updated,
+      state: "DRAFT",
+      message: "The corrected graphic replaced the previous attachment on all three existing drafts. Nothing was scheduled or published."
+    });
+  } catch (err) {
+    console.error("Approved Postiz image replacement failed:", err?.message || "unknown error");
+    return res.status(500).json({ ok: false, error: "The approved draft image replacement failed before confirmation." });
+  }
+});
+
 app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   const postId = Number(req.body?.postId);
   if (!Number.isSafeInteger(postId) || postId <= 0) return res.status(400).json({ ok: false, error: "A valid published WordPress postId is required." });
