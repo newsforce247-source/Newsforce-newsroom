@@ -386,8 +386,8 @@ function wrapSocialHeadline(value, maxChars = 21) {
 async function shortenSocialHeadline(headline) {
   let candidate = String(headline || "").replace(/\s+/g, " ").trim();
   const substitutions = [
-    [/\bpower[- ]tariff dispute\b/gi, "tariff case"],
-    [/\bpower[- ]tariff\b/gi, "tariff"],
+    [/\bpower[- ]tariff dispute\b/gi, "Tariff Case"],
+    [/\bpower[- ]tariff\b/gi, "Tariff"],
     [/\bto hear arguments over\b/gi, "to hear"],
     [/\bwill hear arguments over\b/gi, "will hear"],
     [/\bwhat you need to know about\b/gi, ""],
