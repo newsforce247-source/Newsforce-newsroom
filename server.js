@@ -661,11 +661,81 @@ app.post("/api/worker/social-draft", requireWorkerSecret, async (req, res) => {
   return res.status(result.status).json(result.body);
 });
 
-// One-time preview-only test hook. Removed after the first draft test.
-app.get("/api/worker/social-draft-once-9f7d2a4c81e3b6a0", async (_req, res) => {
+app.get("/api/worker/social-poll", async (req, res) => {
   if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
-  const result = await processSocialDraft(5266);
-  return res.status(result.status).json(result.body);
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret || req.headers.authorization !== "Bearer " + cronSecret) {
+    return res.status(401).json({ ok: false, error: "Unauthorized schedule request." });
+  }
+  try {
+    const stored = await loadToken();
+    let state = await readSocialState();
+    const now = Date.now();
+    if (!state.lastPollAt || !Number.isFinite(Date.parse(state.lastPollAt))) {
+      state.lastPollAt = new Date(now - 15 * 60 * 1000).toISOString();
+      state.initializedAt = new Date(now).toISOString();
+      await writeSocialState(state);
+    }
+    const lowerBound = new Date(Date.parse(state.lastPollAt) - 60 * 1000).toISOString();
+    const query = "/posts/?number=100&order_by=date&order=DESC&status=publish&after=" +
+      encodeURIComponent(lowerBound) +
+      "&fields=ID,title,URL,featured_image,status,date";
+    const response = await wpRequest(stored, query, { method: "GET" });
+    const published = Array.isArray(response) ? response : (response.posts || []);
+    const candidates = published
+      .filter(post => String(post.status || "").toLowerCase() === "publish" && Number(post.ID || post.id) > 0)
+      .filter(post => !state.posts[String(post.ID || post.id)])
+      .sort((a, b) => Date.parse(a.date || a.date_gmt || 0) - Date.parse(b.date || b.date_gmt || 0));
+
+    const batch = candidates.slice(0, 5);
+    let created = 0;
+    let skipped = 0;
+    const failures = [];
+    for (const post of batch) {
+      const id = Number(post.ID || post.id);
+      const result = await processSocialDraft(id);
+      if (result.status === 201) created++;
+      else if (result.status === 409) skipped++;
+      else {
+        skipped++;
+        failures.push({ postId: id, error: String(result.body?.error || "Draft creation failed").slice(0, 180) });
+        const afterFailure = await readSocialState();
+        if (!afterFailure.posts[String(id)]) {
+          afterFailure.posts[String(id)] = {
+            status: "skipped",
+            skippedAt: new Date().toISOString(),
+            error: String(result.body?.error || "Draft creation failed").slice(0, 180)
+          };
+        }
+        state = afterFailure;
+      }
+      state = await readSocialState();
+      const postDate = Date.parse(post.date || post.date_gmt || "");
+      const currentCursor = Date.parse(state.lastPollAt || "");
+      if (Number.isFinite(postDate) && (!Number.isFinite(currentCursor) || postDate > currentCursor)) {
+        state.lastPollAt = new Date(postDate).toISOString();
+      }
+      await writeSocialState(state);
+    }
+    if (candidates.length <= batch.length) {
+      state = await readSocialState();
+      state.lastPollAt = new Date(Date.now()).toISOString();
+      await writeSocialState(state);
+    }
+    return res.status(200).json({
+      ok: true,
+      mode: "draft-only",
+      created,
+      skipped,
+      remaining: Math.max(0, candidates.length - batch.length),
+      failures,
+      checkedAt: new Date().toISOString(),
+      message: "New published articles are staged as Postiz drafts only. Nothing is scheduled or published."
+    });
+  } catch (err) {
+    console.error("NewsForce social poll failed:", err?.message || "unknown error");
+    return res.status(500).json({ ok: false, error: err?.message || "Social poll failed." });
+  }
 });
 
 
