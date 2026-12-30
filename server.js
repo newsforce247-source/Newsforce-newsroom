@@ -708,6 +708,130 @@ app.get("/api/worker/preview-social-image-5267", async (_req, res) => {
   }
 });
 
+
+app.get("/api/worker/approve-schedule-once", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+  const expected = process.env.NF_SCHEDULE_ONESHOT_TOKEN;
+  if (!expected || !safeEqual(req.query.key, expected)) return res.status(401).json({ ok: false, error: "Unauthorized." });
+  const plans = [
+    {
+      wordpressPostId: 5267,
+      date: "2026-12-30T22:30:00.000Z",
+      headline: "Most Wanted Monday: Where Are They Now? 16 Days Later",
+      url: "https://newsforce247.com/top-5-stories-of-2026-2-where-are-they-now-the-december-14-most-wanted-monday-list-sixteen-days-later/",
+      imageUrl: "https://uploads.postiz.com/XzQnlGaAt1.jpg"
+    },
+    {
+      wordpressPostId: 5266,
+      date: "2026-12-31T16:30:00.000Z",
+      headline: "Ohio Supreme Court to Hear AEP Data Center Tariff Case Jan. 5",
+      url: "https://newsforce247.com/ohio-supreme-court-to-hear-aep-data-center-tariff-case-jan-5/",
+      imageUrl: "https://uploads.postiz.com/SSMIdISTJu.jpg"
+    }
+  ];
+  const channels = [
+    { id: "cmya2itz501suo2076ne0ycum", platform: "facebook" },
+    { id: "cmya2p7i604xsmr085rf7hg7c", platform: "instagram" },
+    { id: "cmya2y46n04sdrp07nciibv41", platform: "threads" }
+  ];
+  try {
+    const state = await readSocialState();
+    if (!state.scheduleRun) {
+      state.scheduleRun = { status: "in_progress", startedAt: new Date().toISOString(), scheduled: [] };
+      await writeSocialState(state);
+    }
+    if (state.scheduleRun.status === "complete") {
+      return res.status(200).json({ ok: true, alreadyCompleted: true, scheduled: state.scheduleRun.scheduled });
+    }
+    for (const plan of plans) {
+      if (state.scheduleRun.scheduled.some(item => Number(item.wordpressPostId) === plan.wordpressPostId)) continue;
+      const draft = state.posts[String(plan.wordpressPostId)];
+      if (!draft || draft.status !== "draft_created" || !Array.isArray(draft.postizPostIds) || draft.postizPostIds.length !== 3) {
+        throw new Error("The three existing drafts for article " + plan.wordpressPostId + " were not confirmed in worker state; no schedule was created for it.");
+      }
+      const imageResponse = await fetch(plan.imageUrl, { signal: AbortSignal.timeout(20000) });
+      if (!imageResponse.ok) throw new Error("The approved graphic for article " + plan.wordpressPostId + " could not be retrieved.");
+      const imageBytes = Buffer.from(await imageResponse.arrayBuffer());
+      if (!imageBytes.length || imageBytes.length > 12000000) throw new Error("The approved graphic for article " + plan.wordpressPostId + " has an invalid size.");
+      const form = new FormData();
+      form.append("file", new Blob([imageBytes], { type: "image/jpeg" }), "newsforce-" + plan.wordpressPostId + ".jpg");
+      form.append("adjust", "false");
+      const uploadResponse = await fetch("https://api.postiz.com/public/v1/upload", {
+        method: "POST",
+        headers: { Authorization: process.env.POSTIZ_API_KEY },
+        body: form,
+        signal: AbortSignal.timeout(45000)
+      });
+      const uploaded = await uploadResponse.json().catch(() => ({}));
+      if (!uploadResponse.ok || !uploaded.id || !uploaded.path) throw new Error("Postiz did not confirm the approved image upload for article " + plan.wordpressPostId + ".");
+      const caption = plan.headline + "\n\nRead the full story: " + plan.url + "\n\nOne Ohio. Every Story.";
+      const payload = {
+        type: "schedule",
+        date: plan.date,
+        shortLink: false,
+        tags: [],
+        posts: channels.map(channel => ({
+          integration: { id: channel.id },
+          value: [{
+            content: caption,
+            image: [{ id: uploaded.id, path: uploaded.path, alt: "NewsForce branded graphic: " + plan.headline }]
+          }],
+          settings: channel.platform === "instagram"
+            ? { __type: "instagram", post_type: "post", is_trial_reel: false, collaborators: [] }
+            : { __type: channel.platform }
+        }))
+      };
+      const created = await postizRequest("/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const createdPosts = Array.isArray(created) ? created : (created.posts || created.data || []);
+      const ids = createdPosts.map(item => item.postId || item.id).filter(Boolean);
+      if (ids.length !== 3) throw new Error("Postiz did not confirm all three scheduled channel entries for article " + plan.wordpressPostId + ".");
+      state.scheduleRun.scheduled.push({
+        wordpressPostId: plan.wordpressPostId,
+        headline: plan.headline,
+        date: plan.date,
+        postizPostIds: ids,
+        channels: channels.map(item => item.platform),
+        imageUrl: uploaded.path,
+        createdAt: new Date().toISOString()
+      });
+      await writeSocialState(state);
+    }
+    const verification = await postizRequest("/posts?startDate=2026-12-30T00%3A00%3A00.000Z&endDate=2027-01-01T00%3A00%3A00.000Z&includeAttachments=true", { method: "GET" });
+    const serialized = JSON.stringify(verification);
+    const allIds = state.scheduleRun.scheduled.flatMap(item => item.postizPostIds);
+    const verifiedIds = allIds.filter(id => serialized.includes(id));
+    state.scheduleRun.verifiedPostizPostIds = verifiedIds;
+    state.scheduleRun.verifiedAt = new Date().toISOString();
+    state.scheduleRun.status = verifiedIds.length === allIds.length && allIds.length === 6 ? "complete" : "verification_pending";
+    await writeSocialState(state);
+    return res.status(state.scheduleRun.status === "complete" ? 200 : 502).json({
+      ok: state.scheduleRun.status === "complete",
+      status: state.scheduleRun.status,
+      scheduled: state.scheduleRun.scheduled,
+      verifiedCount: verifiedIds.length,
+      expectedCount: 6,
+      message: state.scheduleRun.status === "complete"
+        ? "All six scheduled Postiz entries were independently confirmed by a fresh Postiz list request. The original drafts were preserved."
+        : "Postiz accepted schedule creation, but the independent list check did not confirm every entry. Existing drafts were preserved."
+    });
+  } catch (err) {
+    const state = await readSocialState().catch(() => null);
+    if (state && state.scheduleRun) {
+      state.scheduleRun.status = "partial_or_failed";
+      state.scheduleRun.lastError = String(err?.message || "Scheduling failed").slice(0, 240);
+      state.scheduleRun.updatedAt = new Date().toISOString();
+      await writeSocialState(state).catch(() => {});
+    }
+    console.error("One-time approved social scheduling failed:", err?.message || "unknown error");
+    return res.status(502).json({ ok: false, error: String(err?.message || "Scheduling failed").slice(0, 240), scheduled: state?.scheduleRun?.scheduled || [] });
+  }
+});
+
 app.get("/api/worker/social-poll", async (req, res) => {
   if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
   const cronSecret = process.env.CRON_SECRET;
